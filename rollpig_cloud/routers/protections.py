@@ -208,6 +208,18 @@ def grant_protection(
     return _run_protection_transaction(session, transaction)
 
 
+def _daily_base_level(row: GroupProtection | None) -> int:
+    """提取日报来源起始保护等级，兼容尚未标注 daily 来源的历史日报记录。"""
+    if row is None:
+        return 0
+    sources = protection_sources(row)
+    if "daily" in sources:
+        return int(sources["daily"])
+    if row.source_levels is None or is_historical_daily_protection(row):
+        return int(sources.get("legacy", row.base_level))
+    return 0
+
+
 @router.get("/check", response_model=ProtectedResponse)
 def check_protected(protect_date: dt.date, group_id: str, user_id: str, session: Session = Depends(get_session, scope="function")):
     row = session.execute(
@@ -221,4 +233,4 @@ def check_protected(protect_date: dt.date, group_id: str, user_id: str, session:
                              level=protection_level(row) if row else 0,
                              consecutive_days=row.consecutive_days if row else 0,
                              source=protection_source(row) if row else "legacy",
-                             daily_base_level=(protection_sources(row).get("daily", row.base_level if row.source_levels is None else 0) if row else 0))
+                             daily_base_level=_daily_base_level(row))
