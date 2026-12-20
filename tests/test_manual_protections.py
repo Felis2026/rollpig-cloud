@@ -244,6 +244,24 @@ class ManualProtectionTests(unittest.TestCase):
         self.assertEqual((state.protected, state.level, state.source, state.daily_base_level), (True, 4, "pig", 0))
         self.assertEqual(self.row().source_levels, {"pig": 4})
 
+    def test_historical_daily_protection_keeps_daily_base_level_after_manual_grant(self):
+        self.session.add(
+            GroupProtection(
+                protect_date=DATE,
+                group_id="100",
+                user_id="2",
+                base_level=2,
+                consecutive_days=2,
+                roast_success_count=0,
+                source_levels=None,
+            )
+        )
+        self.session.commit()
+        self.assertEqual(self.grant(5).level, 5)
+        self.assertEqual(self.row().source_levels, {"legacy": 2, "manual": 5})
+        state = protections.check_protected(DATE, "100", "2", self.session)
+        self.assertEqual((state.protected, state.level, state.daily_base_level), (True, 5, 2))
+
     def test_grant_uses_actual_level_without_double_adding_breakthroughs(self):
         self.replace_daily(["2"])
         row = self.row()

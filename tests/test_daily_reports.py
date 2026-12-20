@@ -1036,6 +1036,61 @@ class DailyReportCutoffQueryTests(unittest.TestCase):
             {"before": "pig-a"},
         )
 
+    def test_mark_seen_retries_idempotently_on_concurrent_unique_conflict(self) -> None:
+        identity = ApiKeyIdentity(key_id="key-test", name="test")
+        request = GroupRollMarkSeenRequest(
+            date_str=DATE,
+            group_id="100",
+            user_id="concurrent-user",
+            pig_id="pig-second",
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_engine = create_engine(f"sqlite+pysqlite:///{tmp_dir}/mark_seen.db", future=True)
+            Base.metadata.create_all(file_engine)
+            try:
+                from rollpig_cloud.routers import group_rolls as group_rolls_router
+
+                original_mark_active = group_rolls_router.mark_group_active_users
+                injected = {"count": 0}
+
+                def mark_active_with_conflict(active_session, **kwargs):
+                    if injected["count"] == 0:
+                        injected["count"] += 1
+                        # 模拟并发事务在 SELECT 之后、当前事务开始写锁之前抢先写入同键记录。
+                        with Session(file_engine, autoflush=False, expire_on_commit=False) as other_session:
+                            other_session.add(
+                                GroupRoll(
+                                    group_id="100",
+                                    user_id="concurrent-user",
+                                    pig_id="pig-first",
+                                    date_str=DATE,
+                                )
+                            )
+                            other_session.commit()
+                    return original_mark_active(active_session, **kwargs)
+
+                with Session(file_engine, autoflush=False, expire_on_commit=False) as session:
+                    with patch.object(
+                        group_rolls_router,
+                        "mark_group_active_users",
+                        side_effect=mark_active_with_conflict,
+                    ):
+                        result = mark_seen(request, session, identity)
+
+                    self.assertEqual(result, {"ok": True})
+                    self.assertEqual(injected["count"], 1)
+                    row = session.scalar(
+                        select(GroupRoll).where(
+                            GroupRoll.group_id == "100",
+                            GroupRoll.user_id == "concurrent-user",
+                            GroupRoll.date_str == DATE,
+                        )
+                    )
+                    self.assertIsNotNone(row)
+                    self.assertEqual(row.pig_id, "pig-first")
+            finally:
+                file_engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()
